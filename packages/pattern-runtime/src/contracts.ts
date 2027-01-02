@@ -20,6 +20,11 @@ export type PrivateDraftScope=Readonly<{prior:ExecutionIdentity;draft:ExecutionI
 // inspection evidence. Legacy Cartesian consumers only see dragTarget.
 export type SelectiveSourcePublicPath=Readonly<{definition:import('./source-sites.ts').Definition;members:readonly string[];fieldSlots:readonly string[];site:string;projection:import('./source-operation.ts').PrivateSourceProjection;aggregatePath?:readonly string[]}>
 export type SelectiveSourceRecordPath=Readonly<{binding:string;members:readonly string[];fieldSlots:readonly string[];site:string;projection:import('./source-operation.ts').PrivateSourceProjection;aggregatePath?:readonly string[]}>
+// Original checked member names, independent of the geometry RHS site. This
+// private compiler evidence is not ordinary navigation or author edit authority.
+export type SequentialSourceMember=Readonly<{file:string;binding:import('./source-sites.ts').Span;members:readonly string[];
+  key:import('./source-sites.ts').Span;initializer:import('./source-sites.ts').Span;slot:string;kind:'point'|'path'|'record';
+  reads:readonly Readonly<{file:string;range:import('./source-sites.ts').Span}>[]}>
 export type SelectiveSourceAlias=Readonly<{binding:string;site:string;projection:import('./source-operation.ts').PrivateSourceProjection;aggregatePath?:readonly string[];fieldSlots?:readonly string[]}>
 // Separate private transient lanes for bounded 1–2 canonical numeric
 // literals in one demanded construction. They never grant author edits.
@@ -87,6 +92,7 @@ export type SelectivePlan = Readonly<{
   sourcePublicPaths?:readonly SelectiveSourcePublicPath[]
   sourceAliases?:readonly SelectiveSourceAlias[]
   sourceRecordPaths?:readonly SelectiveSourceRecordPath[]
+  sequentialMembers?:readonly SequentialSourceMember[]
   sourceGroups?:readonly import('./demand-group-proof.ts').SelectiveGroupProof[]
   sourceUniquePaths?:readonly Readonly<{site:string;frames:readonly string[]}>[]
   motion?:SelectiveMotionPlan

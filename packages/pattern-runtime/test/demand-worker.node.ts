@@ -2524,3 +2524,137 @@ export const view=canvas({draw:()=>Draw({})})`
   assert.ok(!('coldProbeWire' in invalid))
 
 })
+
+test('sequential named members share canonical literal demand, exact original slots and actual occurrence identity',async()=>{
+  const sequential=`type Paths=Record<string,Path>
+  const Hand=definePart({draw:()=>{
+    const anchors:Record<string,Point>={}
+    const cutting={} as Paths
+    const nested={marks:{} as Record<string,Point>}
+    anchors.base=point(0,0)
+    const corner=offset(anchors.base,5,7)
+    cutting.sideLine=segment(anchors.base,corner)
+    const tip=offset(cutting.sideLine.end,2,3)
+    cutting.upperLine=segment(cutting.sideLine.end,tip)
+    nested.marks.twin=point(0,0)
+    cutting.cold=segment(point(88,0),point(89,0))
+    return {drawing:{cutting,nested},refs:{cutting,nested,anchors}}
+  }})
+  const Drawing=definePart({draw:()=>{
+    const first=Hand({}),second=Hand({})
+    return {drawing:{first:first.cutting.upperLine,second:second.cutting.upperLine}}
+  }})
+  export const view=canvas({draw:()=>Drawing({})})`
+  const literal=`const Hand=definePart({draw:()=>{
+    const base=point(0,0)
+    const corner=offset(base,5,7)
+    const sideLine=segment(base,corner)
+    const tip=offset(sideLine.end,2,3)
+    const upperLine=segment(sideLine.end,tip)
+    const twin=point(0,0)
+    const cold=segment(point(88,0),point(89,0))
+    const cutting={sideLine,upperLine,cold}
+    const nested={marks:{twin}}
+    const anchors={base}
+    return {drawing:{cutting,nested},refs:{cutting,nested,anchors}}
+  }})
+  const Drawing=definePart({draw:()=>{
+    const first=Hand({}),second=Hand({})
+    return {drawing:{first:first.cutting.upperLine,second:second.cutting.upperLine}}
+  }})
+  export const view=canvas({draw:()=>Drawing({})})`
+  const files={'Hand.ts':sequential},prepared=await fixture('Hand.ts',true,files,true)
+  const observed=await run(prepared),baseline=await run(await fixture('Hand.ts',true,{'Hand.ts':literal},true)),eager=await run(await fixture('Hand.ts',false,files))
+  for(const result of [observed,baseline,eager])assert.equal(result.status,'success',result.diagnostic)
+  assert.deepEqual(observed.canvasGeometry,baseline.canvasGeometry)
+  assert.deepEqual(observed.canvasGeometry,eager.canvasGeometry)
+  assert.equal(observed.json,baseline.json)
+  assert.equal(observed.calls.length,10);assert.equal(eager.calls.length,18)
+  assert.deepEqual(observed.calls.map(c=>c.op),['point','offset','segment','offset','segment','point','offset','segment','offset','segment'])
+  assert.equal(new Set(observed.calls.filter(c=>c.op==='segment').map(c=>c.instance)).size,2)
+  assert.deepEqual(observed.outside,[])
+  const plan=prepared.selective,receipt=observed.demand
+  assert.ok(plan&&receipt&&receipt.sourceObservation&&validDemand(plan,receipt,'test',observed.canvasGeometry,JSON.parse(observed.json)))
+  assert.equal(prepared.sourceSites,undefined)
+  assert.deepEqual(plan.sourceUniquePaths,[],'sequential proof grants no current write topology')
+  const text=fixtureHeader+sequential,member=(name:string)=>plan.sequentialMembers!.find(m=>m.members.join('.')===name)!
+  const side=member('sideLine'),upper=member('upperLine'),cold=member('cold'),twin=member('marks.twin')
+  assert.equal(text.slice(side.key.start,side.key.end),'sideLine')
+  assert.equal(text.slice(side.initializer.start,side.initializer.end),'segment(anchors.base,corner)')
+  assert.equal(text.slice(upper.key.start,upper.key.end),'upperLine')
+  assert.deepEqual(upper.reads.map(r=>text.slice(r.range.start,r.range.end)),['upperLine','upperLine'])
+  assert.equal(text.slice(twin.key.start,twin.key.end),'twin')
+  assert.deepEqual(side.reads.map(r=>text.slice(r.range.start,r.range.end)),['sideLine','sideLine'])
+  assert.equal(receipt.reads.filter(r=>r.slot===side.slot).length>=2,true)
+  assert.equal(receipt.reads.filter(r=>r.slot===upper.slot).length,2)
+  assert.equal(receipt.reads.some(r=>r.slot===cold.slot||r.slot===twin.slot),false)
+  const published=plan.sourcePublicPaths!.find(p=>p.members.join('.')==='cutting.upperLine')!
+  assert.equal(published.site,'Hand.ts:'+upper.initializer.start)
+  assert.ok(published.fieldSlots.includes(upper.slot))
+  // Two same-coordinate paths remain two actual, distinct Part occurrences.
+  const full=receipt.outputs.filter(row=>row.projection==='result'&&row.site===published.site)
+  assert.equal(full.length,2);assert.notEqual(full[0]!.instance,full[1]!.instance)
+  const bindings=receipt.sourceObservation.bindings.filter(row=>row.binding.members.join('.')==='cutting.upperLine')
+  assert.equal(bindings.length,2)
+  assert.notEqual(bindings[0]!.origin.instance,bindings[1]!.origin.instance)
+  assert.equal(validDemand(plan,{...receipt,sourceObservation:{...receipt.sourceObservation,bindings:receipt.sourceObservation.bindings.map(row=>row===bindings[0]?{...row,origin:bindings[1]!.origin}:row)}},'test',observed.canvasGeometry,JSON.parse(observed.json)),false)
+  const stale=await fixture('Hand.ts',true,{'Hand.ts':sequential.replace('cutting.upperLine=','cutting.upperLine = ')},true)
+  assert.equal(validDemand(stale.selective!,receipt,'test',observed.canvasGeometry,JSON.parse(observed.json)),false)
+  for(const observe of [false,true])await assert.rejects(fixture('Hand.ts',true,{'Hand.ts':sequential.replace('first.cutting.upperLine','first.cutting.missing')},observe),/Unsupported selective/)
+  const bad=sequential.replace('point(88,0)','point(1/0,0)')
+  const coldPrepared=await fixture('Hand.ts',true,{'Hand.ts':bad},true),coldResult=await run(coldPrepared)
+  assert.equal(coldResult.status,'success',coldResult.diagnostic)
+  assert.equal(coldResult.calls.length,10)
+  assert.deepEqual(coldResult.canvasGeometry,observed.canvasGeometry)
+  assert.equal((await run(await fixture('Hand.ts',false,{'Hand.ts':bad}))).status,'error')
+})
+
+test('sequential whole named box uses authored order and genuine mixed Point/Path members without duplicated work',async()=>{
+  const source=`type Box={ [name:string]:Point|Path|Box }
+  const Hand=definePart({draw:()=>{
+    const cutting:Box={}
+    cutting.base=point(0,0)
+    const hidden=offset(cutting.base,5,7)
+    cutting.sideLine=segment(cutting.base,hidden)
+    cutting.twin=point(0,0)
+    cutting.nested={}
+    cutting.nested.tip=offset(cutting.twin,2,3)
+    return {drawing:{cutting},refs:{cutting}}
+  }})
+  export const view=canvas({draw:()=>Hand({})})`
+  const pattern=await fixture('Hand.ts',true,{'Hand.ts':source},true),result=await run(pattern)
+  const eager=await run(await fixture('Hand.ts',false,{'Hand.ts':source}))
+  assert.equal(result.status,'success',result.diagnostic);assert.equal(eager.status,'success',eager.diagnostic)
+  assert.deepEqual(result.canvasGeometry,eager.canvasGeometry)
+  assert.deepEqual(result.calls.map(c=>c.op),['point','offset','segment','point','offset'])
+  assert.ok(pattern.selective&&result.demand&&validDemand(pattern.selective,result.demand,'test',result.canvasGeometry,JSON.parse(result.json)))
+  assert.deepEqual(result.canvasGeometry.map(row=>row.path.join('.')),['cutting.base','cutting.sideLine','cutting.sideLine.start','cutting.sideLine.end','cutting.twin','cutting.nested.tip'])
+  assert.ok(pattern.selective.sequentialMembers?.some(row=>row.members.join('.')==='nested.tip'&&row.kind==='point'))
+  const a=result.demand.outputs[0]!,b=result.demand.outputs[4]!
+  assert.notEqual(a.site,b.site)
+})
+
+test('sequential named member proof refuses dynamic or ambiguous mutation, escape and premature reads',async()=>{
+  const prefix=`const Hand=definePart({draw:()=>{
+    const cutting:Record<string,Path>={}
+    const a=point(0,0),b=point(1,0)
+    cutting.sideLine=segment(a,b)
+  `
+  const suffix=`return {drawing:{cutting},refs:{cutting}} }})
+  export const view=canvas({draw:()=>Hand({})})`
+  for(const extra of [
+    'cutting.sideLine=segment(b,a);',
+    'const name="later";cutting[name]=segment(a,b);',
+    'const alias=cutting;alias.other=segment(a,b);',
+    'if (true) cutting.other=segment(a,b);',
+    'for (let i=0;i<1;i++) cutting.other=segment(a,b);',
+    'delete cutting.sideLine;',
+    'const before=cutting.later;cutting.later=segment(a,b);',
+    'const missing=cutting.never;',
+    'cutting.__proto__=segment(a,b);',
+    'const identity=(x:Record<string,Path>)=>x;const escape=identity(cutting);',
+    'const numbers:Record<string,number>={};numbers.value=1;',
+    'const fake={} as unknown as Record<string,Path>;fake.value=segment(a,b);',
+    'const nonempty={x:segment(a,b)} as Record<string,Path>;nonempty.y=segment(a,b);'
+  ])await assert.rejects(fixture('Hand.ts',true,{'Hand.ts':prefix+extra+suffix},true),/Unsupported selective|Unsupported sequential/)
+})
