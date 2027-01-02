@@ -66,3 +66,9 @@ test("before arming, an ordinary replacement paint invalidates an earlier queued
   expect(observer.settled()).toBeUndefined();expect(observer.diagnostics().formalDiscarded).toBe(1);
   formal(1);flush();expect(observer.settled()?.sourceVersion).toBe(1);expect(observer.diagnostics().formalAccepted).toBe(1);
 });
+
+test("initial formal geometry without its ready Source notification is refused, not silently attributed",()=>{
+  const {observer,formal,flush}=harness();formal(1);flush();
+  expect(observer.diagnostics().formalSourceRefusals).toBe(1);expect(observer.settled()).toBeUndefined();
+  observer.source(1,"A");formal(1);flush();expect(observer.settled()?.sourceVersion).toBe(1);expect(observer.diagnostics().formalAccepted).toBe(1);
+});

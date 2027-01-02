@@ -2715,11 +2715,13 @@ export function createTypeScriptCanvasFeature(context:vscode.ExtensionContext,ge
           if(!previewArtifacts.ready(raw.documentId))return
           retireColdNavigation(coldNavigation,false,false,true)
           if(pairedCapture){pairedDocumentId=raw.documentId;pairedReadyAt=performance.now();pairedAccepted=undefined}
-          if(pairedDragCapture)post({type:'pairedDragSource',generation,version:document.version,text:document.getText()})
           pendingPreview=undefined
           const recreated=ready,priorGeneration=generation
           ready=true
           numericSession=raw.documentId;numericPublication=undefined
+          // The canonical post gate requires ready; seed the exact current
+          // native Source only after that transition, including recreated views.
+          if(pairedDragCapture)post({type:'pairedDragSource',generation,version:document.version,text:document.getText()})
           syncNumericInteraction(vscode.window.state.focused,recreated)
           if(!expectedDragCommit&&generation===priorGeneration)schedule()
           grid(getGrid());ribbon()
