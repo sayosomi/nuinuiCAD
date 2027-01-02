@@ -2069,7 +2069,7 @@ function localPartCanvasOnly(target:NamedObjectTarget,checker:ts.TypeChecker,pro
     if(invalid)return
     // Direct dynamic evaluation cannot participate in a finite symbol-use proof.
     if(ts.isIdentifier(node)&&node.text==='eval'){invalid=true;return}
-    if(ts.isIdentifier(node)&&node!==declarationName){
+    if(ts.isIdentifier(node)&&node!==declarationName&&node.text===declarationName.text){
       const actual=ts.isShorthandPropertyAssignment(node.parent)&&node.parent.name===node?checker.getShorthandAssignmentValueSymbol(node.parent):checker.getSymbolAtLocation(node)
       if(actual===symbol){uses++;if(!actualCanvasCall(node))invalid=true}
     }
