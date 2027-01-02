@@ -1,3 +1,5 @@
+import { readPairedSourceOracle, verifyImportedPairGeometry } from "../../src/performance/pairedNamedGeometryOracle.cjs";
+import { isPairedNativeSourceCycleConfig, pairedNativeSourceCycleSlots } from "../../src/performance/pairedNativeSourceCycles";
 import { registerTypeScriptPointConversionRefactor } from "./typeScriptPointConversionRefactor";
 import { createTypeScriptCanvasFeature, isTypeScriptCanvasSource } from './typeScriptCanvasFeature';
 import { sewingPickDrawing } from "@nuinuicad/nui-language";
@@ -46,6 +48,8 @@ import {
   type CanvasOpenHostConfig,
   type CanvasOpenPairedSample,
   type CanvasOpenPairedSourceEdit,
+  type CanvasOpenPairedSourceCycleOperation,
+  type PairedNativeSourceCycleSlot,
   type CanvasOpenHostRunResult,
   type CanvasOpenPanelConfig,
   type CanvasOpenPhase,
@@ -432,7 +436,8 @@ const canvasOpenCaptureConfigFromEnvironment = (): CanvasOpenHostConfig | null =
     (value.pairedNativeSourceEdit!==undefined&&(!value.pairedNativeSourceEdit||value.capturePairedGeometry!==true||value.mode!=="warm"||
       !Number.isSafeInteger(value.pairedNativeSourceEdit.start)||value.pairedNativeSourceEdit.start<0||
       value.pairedNativeSourceEdit.oldText!=="-180"||value.pairedNativeSourceEdit.newText!=="-179"||
-      !/^[0-9a-f]{64}$/.test(value.pairedNativeSourceEdit.afterRootSha256)))
+      !/^[0-9a-f]{64}$/.test(value.pairedNativeSourceEdit.afterRootSha256)||
+      (value.pairedNativeSourceEdit.cycles!==undefined&&!isPairedNativeSourceCycleConfig(value.pairedNativeSourceEdit.cycles))))
   ) throw new Error("Invalid VS Code Canvas-open capture configuration");
   return value as CanvasOpenHostConfig;
 };
@@ -952,6 +957,9 @@ export const activate = (
   if (benchmarkConfig && canvasOpenConfig) throw new Error("Only one VS Code benchmark capture protocol can be active");
   if(canvasOpenConfig?.pairedNativeSourceEdit&&context.extensionMode!==vscode.ExtensionMode.Test)
     throw new Error("Paired native Source capture requires the isolated test Host");
+  const sourceCycleConfig=canvasOpenConfig?.pairedNativeSourceEdit?.cycles;
+  const sourceCycleSlots=sourceCycleConfig?pairedNativeSourceCycleSlots(sourceCycleConfig):[];
+  const sourceCycleOracle=sourceCycleConfig?readPairedSourceOracle(sourceCycleConfig.oraclePath,sourceCycleConfig.oracleSha256):undefined;
   let canvasOpenRun: {
     config: CanvasOpenHostConfig;
     document: vscode.TextDocument | null;
@@ -960,6 +968,7 @@ export const activate = (
     measuredSamples: CanvasOpenRawSample[];
     pairedSamples: CanvasOpenPairedSample[];
     pairedSourceEdit?: CanvasOpenPairedSourceEdit;
+    pairedSourceCycles: CanvasOpenPairedSourceCycleOperation[];
     latestStatus: {
       reason: CanvasOpenFrameRejectReason | string;
       documentVersion: number | null;
@@ -974,11 +983,12 @@ export const activate = (
     completedWarmups: 0,
     measuredSamples: [],
     pairedSamples: [],
+    pairedSourceCycles: [],
     latestStatus: null
   } : null;
   type PairedSourcePending={
     session:DocumentSession; panelOpenId:string; beforeVersion:number; beforeText:string; afterText:string;
-    config:CanvasOpenPanelConfig; listener?:vscode.Disposable; resolveArmed?:(armed:boolean)=>void;
+    config:CanvasOpenPanelConfig; cycle?:PairedNativeSourceCycleSlot; listener?:vscode.Disposable; resolveArmed?:(armed:boolean)=>void;
     inputAt?:number; sourceCommitAt?:number; firstResponseAt?:number; firstResponseCurrent?:boolean; firstResponseProjected?:boolean; editorResultAt?:number; frameAcceptedAt?:number;
     sourceWrites:number; frame?:CanvasOpenPairedSample
   };
@@ -6151,7 +6161,8 @@ export const activate = (
       latestFrameStatus: run.latestStatus,
       details: safeDetails,
       ...(run.config.capturePairedGeometry?{pairedSamples:run.pairedSamples}:{}),
-      ...(pending?{pairedSourcePartial:{panelOpenId:pending.panelOpenId,operationId:pending.config.openId,beforeVersion:pending.beforeVersion,
+      ...(sourceCycleConfig?{pairedSourceCycles:run.pairedSourceCycles}:{}),
+      ...(pending?{pairedSourcePartial:{panelOpenId:pending.panelOpenId,operationId:pending.config.openId,beforeVersion:pending.beforeVersion,cycle:pending.cycle,
         sourceWrites:pending.sourceWrites,inputAt:pending.inputAt,sourceCommitAt:pending.sourceCommitAt,firstResponseAt:pending.firstResponseAt,
         editorResultAt:pending.editorResultAt,frameAcceptedAt:pending.frameAcceptedAt,frame:pending.frame}}:{})
     };
@@ -6176,7 +6187,8 @@ export const activate = (
       measuredSampleCount: run.config.measuredSampleCount,
       samples: run.measuredSamples,
       ...(run.config.capturePairedGeometry?{pairedSamples:run.pairedSamples}:{}),
-      ...(run.pairedSourceEdit?{pairedSourceEdit:run.pairedSourceEdit}:{})
+      ...(run.pairedSourceEdit?{pairedSourceEdit:run.pairedSourceEdit}:{}),
+      ...(sourceCycleConfig?{pairedSourceCycles:run.pairedSourceCycles}:{})
     };
     writeFileSync(run.config.resultPath, `${JSON.stringify(result, null, 2)}\n`, "utf8");
     writeCanvasOpenStatus({ status: "complete", mode: run.config.mode, measuredSamples: run.measuredSamples.length });
@@ -6199,17 +6211,45 @@ export const activate = (
       pending.editorResultAt<pending.sourceCommitAt){
       failCanvasOpenRun("paired-native-source-final-authority-mismatch");return;
     }
-    run.pairedSourceEdit={panelOpenId:pending.panelOpenId,operationId:config.openId,beforeVersion:pending.beforeVersion,afterVersion:session.document.version,
+    const receipt:CanvasOpenPairedSourceEdit={panelOpenId:pending.panelOpenId,operationId:config.openId,beforeVersion:pending.beforeVersion,afterVersion:session.document.version,
       sourceWrites:1,inputAt:pending.inputAt,sourceCommitAt:pending.sourceCommitAt,firstResponseAt:pending.firstResponseAt,
       firstResponseCurrent:pending.firstResponseCurrent,firstResponseProjected:pending.firstResponseProjected,editorResultAt:pending.editorResultAt,frameAcceptedAt:pending.frameAcceptedAt,bufferSourceText:session.document.getText(),frame:pending.frame};
     if(session.canvasOpenCapture?.timeout){clearTimeout(session.canvasOpenCapture.timeout);session.canvasOpenCapture.timeout=null}
+    if(sourceCycleConfig){
+      const cycle=pending.cycle,expected=sourceCycleSlots[run.pairedSourceCycles.length];
+      if(!cycle||cycle!==expected||!sourceCycleOracle){failCanvasOpenRun("paired-native-source-cycle-slot-mismatch");return}
+      // Preserve the completed native transaction even if its independent
+      // geometry/reset oracle fails; a failure cannot start the next input.
+      run.pairedSourceCycles.push({...receipt,...cycle});
+      try{
+        const original=run.pairedSamples.at(-1)!;
+        if(JSON.stringify(receipt.frame.renderSurface)!==JSON.stringify(original.renderSurface)||receipt.frame.webviewUserAgent!==original.webviewUserAgent)throw Error("Paired Source render surface changed");
+        verifyImportedPairGeometry(receipt.frame.pairedGeometry.rows,cycle.direction==="edit"?sourceCycleOracle.after:sourceCycleOracle.before)
+      }
+      catch(error){failCanvasOpenRun("paired-native-source-cycle-geometry-mismatch",{reason:String(error)});return}
+      retirePairedSourcePending();
+      if(run.pairedSourceCycles.length<sourceCycleSlots.length){void startPairedNativeSourceEdit(session);return}
+      completeCanvasOpenRun();return;
+    }
+    run.pairedSourceEdit=receipt;
     retirePairedSourcePending();completeCanvasOpenRun();
   };
   const startPairedNativeSourceEdit=async(session:DocumentSession)=>{
-    const run=canvasOpenRun,prior=session.canvasOpenCapture,edit=run?.config.pairedNativeSourceEdit;
-    if(!run||!prior||!edit||pairedSourcePending||context.extensionMode!==vscode.ExtensionMode.Test){
+    const run=canvasOpenRun,prior=session.canvasOpenCapture,patch=run?.config.pairedNativeSourceEdit;
+    if(!run||!prior||!patch||pairedSourcePending||context.extensionMode!==vscode.ExtensionMode.Test){
       failCanvasOpenRun("paired-native-source-invalid-start");return;
     }
+    const cycle=sourceCycleConfig?sourceCycleSlots[run.pairedSourceCycles.length]:undefined;
+    const original=run.pairedSamples.at(-1),predecessor=run.pairedSourceCycles.at(-1)?.frame??original;
+    if(sourceCycleConfig&&(!cycle||!original||!predecessor||predecessor.openId!==prior.config.openId||predecessor.identity.documentVersion!==session.document.version||
+      session.authoritativeDocumentVersion!==session.document.version||!sourceCycleOracle)){
+      failCanvasOpenRun("paired-native-source-cycle-predecessor-mismatch");return;
+    }
+    if(sourceCycleConfig&&run.pairedSourceCycles.length===0){
+      try{verifyImportedPairGeometry(original!.pairedGeometry.rows,sourceCycleOracle!.before)}
+      catch(error){failCanvasOpenRun("paired-native-source-cycle-initial-geometry-mismatch",{reason:String(error)});return}
+    }
+    const edit=cycle?.direction==="reset"?{...patch,oldText:patch.newText,newText:patch.oldText,afterRootSha256:run.config.fixture.rootSourceSha256}:patch;
     const document=session.document,beforeText=document.getText(),beforeVersion=document.version;
     const afterText=beforeText.slice(0,edit.start)+edit.newText+beforeText.slice(edit.start+edit.oldText.length);
     if(beforeText.slice(edit.start,edit.start+edit.oldText.length)!==edit.oldText||
@@ -6224,13 +6264,13 @@ export const activate = (
       const currentBefore=()=>canvasOpenRun===run&&sessions.get(session.documentUri,"canvas")===session&&session.panel.visible&&
         isOpenDocument(document)&&editor.document===document&&vscode.window.activeTextEditor===editor&&document.version===beforeVersion&&document.getText()===beforeText;
       if(!currentBefore()){failCanvasOpenRun("paired-native-source-before-identity-mismatch");return}
-      const config:CanvasOpenPanelConfig={...prior.config,openId:nonce(),sampleIndex:0,expectedDocumentVersion:beforeVersion+1,
+      const config:CanvasOpenPanelConfig={...prior.config,openId:nonce(),phase:cycle?.phase??prior.config.phase,sampleIndex:cycle?.index??0,expectedDocumentVersion:beforeVersion+1,
         pairedSourceEdit:true,fixture:{...prior.config.fixture,rootSourceSha256:edit.afterRootSha256}};
       const phaseRecorder=createCanvasOpenPhaseRecorder(config,"extension-host",()=>performance.now());
       const capture:NonNullable<DocumentSession["canvasOpenCapture"]>={config,phaseRecorder,startedAt:0,webviewReadyAt:null,authoritativeDocumentAt:null,
         rustRequests:new Map(),timeout:setTimeout(()=>failCanvasOpenRun("paired-native-source-timeout",run.latestStatus),run.config.panelTimeoutMs),closingForNext:false};
       session.canvasOpenCapture=capture;
-      const pending:PairedSourcePending={session,panelOpenId:prior.config.openId,beforeVersion,beforeText,afterText,config,sourceWrites:0};
+      const pending:PairedSourcePending={session,panelOpenId:original?.openId??prior.config.openId,beforeVersion,beforeText,afterText,config,cycle,sourceWrites:0};
       pairedSourcePending=pending;
       pending.listener=vscode.workspace.onDidChangeTextDocument(event=>{
         if(pairedSourcePending!==pending||event.document!==document||!event.contentChanges.length)return;

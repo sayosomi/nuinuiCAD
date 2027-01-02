@@ -1,3 +1,4 @@
+import { validLegacySourceCycleResults } from "../../src/performance/pairedNativeSourceCycles";
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
 import {
@@ -321,7 +322,8 @@ const validHostRunResult = (
         return sample.phase===phase&&sample.sampleIndex===sampleIndex&&sample.hostPid===result.hostPid&&sample.fixtureHash===expected.fixture.hash&&
           Number.isFinite(sample.hostElapsedMs)&&sample.hostElapsedMs>=0&&sample.pairedGeometry?.rows?.length===1024;
       }))) &&
-    (expected.pairedNativeSourceEdit ? !!result.pairedSourceEdit &&
+    (expected.pairedNativeSourceEdit?.cycles ? result.pairedSourceEdit===undefined&&validLegacySourceCycleResults(expected.pairedNativeSourceEdit.cycles,result.pairedSamples?.at(-1),result.pairedSourceCycles,expected.fixture.rootSourceSha256,expected.pairedNativeSourceEdit.afterRootSha256) :
+      result.pairedSourceCycles===undefined && (expected.pairedNativeSourceEdit ? !!result.pairedSourceEdit &&
       result.pairedSourceEdit.sourceWrites===1&&result.pairedSourceEdit.afterVersion===result.pairedSourceEdit.beforeVersion+1&&
       result.pairedSourceEdit.panelOpenId===result.pairedSamples?.at(-1)?.openId&&result.pairedSourceEdit.operationId===result.pairedSourceEdit.frame.openId&&
       result.pairedSourceEdit.operationId!==result.pairedSourceEdit.panelOpenId&&
@@ -332,7 +334,7 @@ const validHostRunResult = (
       [result.pairedSourceEdit.inputAt,result.pairedSourceEdit.sourceCommitAt,result.pairedSourceEdit.firstResponseAt,result.pairedSourceEdit.frameAcceptedAt,result.pairedSourceEdit.editorResultAt].every(Number.isFinite)&&
       result.pairedSourceEdit.inputAt<=result.pairedSourceEdit.sourceCommitAt&&result.pairedSourceEdit.sourceCommitAt<=result.pairedSourceEdit.firstResponseAt&&
       result.pairedSourceEdit.firstResponseAt<=result.pairedSourceEdit.frameAcceptedAt&&result.pairedSourceEdit.sourceCommitAt<=result.pairedSourceEdit.editorResultAt
-      :result.pairedSourceEdit===undefined)&&
+      :result.pairedSourceEdit===undefined))&&
     result.samples.every((sample) => sample.mode === expected.mode && sample.fixtureId === expected.fixture.id &&
       sample.fixtureHash === expected.fixture.hash && Number.isFinite(sample.hostElapsedMs) && sample.hostElapsedMs >= 0 &&
       sample.phaseEvidence?.host?.clockOrigin === "extension-host" && sample.phaseEvidence?.webview?.clockOrigin === "webview" &&

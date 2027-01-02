@@ -57,19 +57,8 @@ const namedOracle = (placements: readonly Placement[]): NamedGeometry[] => place
   ];
 }).sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);
 
-// Capture adapters must account for all runtime rows (including known derived
-// endpoints); this checks their normalized authored-named geometry roster.
-export function verifyImportedPairGeometry(actual: readonly NamedGeometry[], expected: readonly NamedGeometry[]): string {
-  const sorted = [...actual].sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);
-  assert.equal(sorted.length, expected.length, "Wrong named geometry count");
-  for(let i=0;i<expected.length;i++){
-    const want=expected[i]!,got=sorted[i]!;
-    assert.equal(got.path,want.path);assert.equal(got.kind,want.kind);assert.equal(got.coordinates.length,want.coordinates.length);
-    got.coordinates.forEach((value,j)=>assert(Number.isFinite(value)&&Math.abs(value-want.coordinates[j]!)<1e-7,
-      `Wrong geometry ${want.path} coordinate ${j}`));
-  }
-  return hash(JSON.stringify(expected)); // only after all independent checks
-}
+// The same independent named-geometry check runs before every next native cycle.
+export { verifyImportedPairGeometry } from "../../src/performance/pairedNamedGeometryOracle.cjs";
 export function preparePair() {
   const manifest=JSON.parse(readFileSync(join(sourceDir,"manifest.json"),"utf8"));
   const entry=manifest.fixtures.find((f:{id:string})=>f.id==="imported");

@@ -1,6 +1,7 @@
 // Actual isolated VS Code Extension Host test, only invoked by the paired
 // synthetic paired opening runner. Never a production command or alternate evaluator.
 const vscode=require('vscode'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path')
+const {verifyImportedPairGeometry,readPairedSourceOracle}=require('../../src/performance/pairedNamedGeometryOracle.cjs')
 const config=JSON.parse(fs.readFileSync(process.env.NUINUICAD_VSCODE_PAIRED_HOST_CONFIG,'utf8'))
 const cmd=(name,...args)=>vscode.commands.executeCommand(name,...args)
 const now=()=>performance.now()
@@ -14,6 +15,7 @@ const closeCanvas=async()=>{
     if(tab.input?.viewType?.endsWith('nuinuiCAD.tsCanvas'))assert(await vscode.window.tabGroups.close(tab))
 }
 const opens=[],sourceEdits=[]
+let sourcePartial
 exports.run=async()=>{
   try{
     await wait(()=>fs.existsSync(config.viewportReady),'paired smoke viewport setup not ready')
@@ -75,37 +77,60 @@ exports.run=async()=>{
       for(let index=0;index<config.measured;index++)previous=await open('measured',index)
       assert(previous)
       if(config.nativeSourceEdit){
-        // Actual native Source edit in the same current panel, matching the
-        // legacy paired capture route; the unsaved document owns the edit.
-        const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false,preview:false})
-        const match=/Panel000: Panel\(\{ x: (-?\d+)/.exec(doc.getText());assert(match)
+        const match=/Panel000: Panel\(\{ x: (-?\d+)/.exec(initial);assert(match&&match[1]==='-180')
         const begin=match.index+match[0].length-match[1].length
-        const expected=initial.slice(0,begin)+String(Number(match[1])+1)+initial.slice(begin+match[1].length)
-        const beforeVersion=doc.version,beforeArtifacts=(await artifactEvents()).length
-        let sourceCommitAt,observedChanges=0
-        const listener=vscode.workspace.onDidChangeTextDocument(e=>{
-          if(e.document!==doc)return;
-          if(e.contentChanges.length===1&&e.contentChanges[0].rangeOffset===begin&&e.contentChanges[0].rangeLength===match[1].length&&
-             e.contentChanges[0].text===String(Number(match[1])+1)&&e.document.version===beforeVersion+1&&e.document.getText()===expected){
-            sourceCommitAt=now();observedChanges++
+        const changed=initial.slice(0,begin)+'-179'+initial.slice(begin+4)
+        const cycleConfig=config.sourceCycles
+        const oracle=cycleConfig?readPairedSourceOracle(cycleConfig.oraclePath,cycleConfig.oracleSha256):undefined
+        if(oracle)verifyImportedPairGeometry(previous.geometry.rows,oracle.before)
+        const nativeEdit=async(slot)=>{
+          const reset=slot?.direction==='reset',beforeText=reset?changed:initial,expected=reset?initial:changed
+          const oldText=reset?'-179':'-180',newText=reset?'-180':'-179'
+          // Same native editor API, no reopen and no forced save. The exact
+          // previously accepted frame and buffer are required before input.
+          const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preserveFocus:false,preview:false})
+          assert.equal(editor.document,doc);assert.equal(vscode.window.activeTextEditor,editor)
+          assert.equal(doc.getText(),beforeText);assert.equal(doc.version,previous.sourceVersion)
+          const beforeVersion=doc.version,beforeArtifacts=(await artifactEvents()).length
+          let sourceCommitAt,observedChanges=0,unexpectedChanges=0
+          sourcePartial={...slot,beforeVersion,bufferSourceText:doc.getText(),documentId:previous.documentId,sourceWrites:0}
+          const listener=vscode.workspace.onDidChangeTextDocument(e=>{
+            if(e.document!==doc||!e.contentChanges.length)return;
+            if(e.contentChanges.length===1&&e.contentChanges[0].rangeOffset===begin&&e.contentChanges[0].rangeLength===oldText.length&&
+               e.contentChanges[0].text===newText&&e.document.version===beforeVersion+1&&e.document.getText()===expected&&observedChanges===0){
+              sourceCommitAt=now();observedChanges++
+            }else unexpectedChanges++
+            Object.assign(sourcePartial,{sourceCommitAt,sourceWrites:observedChanges,unexpectedChanges,afterVersion:doc.version,bufferSourceText:doc.getText()})
+          })
+          try{
+            const inputAt=now();sourcePartial.inputAt=inputAt
+            const applied=await editor.edit(b=>b.replace(new vscode.Range(doc.positionAt(begin),doc.positionAt(begin+oldText.length)),newText),{undoStopBefore:true,undoStopAfter:true})
+            const editorResultAt=now();Object.assign(sourcePartial,{editorResultAt,applied});assert(applied)
+            assert.equal(doc.getText(),expected);assert.equal(doc.version,beforeVersion+1)
+            const observed=await frame(reset?config.beforeFingerprint:config.afterFingerprint)
+            Object.assign(sourcePartial,{observed})
+            assert.equal(observed.documentId,previous.documentId);assert(observed.generation>previous.generation)
+            assert.equal(observedChanges,1);assert.equal(unexpectedChanges,0)
+            assert(sourceCommitAt>=inputAt&&Number.isFinite(observed.hostSourceFirstResponseAt)&&observed.hostSourceFirstResponseAt>=sourceCommitAt&&observed.hostAcceptedAt>=observed.hostSourceFirstResponseAt)
+            const receipt={inputAt,sourceCommitAt,editorResultAt,beforeVersion,afterVersion:doc.version,sourceWrites:observedChanges,bufferSourceText:doc.getText(),...observed,...await withTraffic(observed,beforeArtifacts),...slot}
+            sourceEdits.push(receipt)
+            if(oracle){assert.deepEqual(observed.surface,previous.surface);assert.equal(observed.webviewUserAgent,previous.webviewUserAgent);verifyImportedPairGeometry(observed.geometry.rows,reset?oracle.before:oracle.after)}
+            previous=observed;sourcePartial=undefined
+            fs.writeFileSync(config.progressPath,JSON.stringify({hostPid:process.pid,opens,sourceEdits},null,2))
+          }finally{listener.dispose()}
+        }
+        if(cycleConfig){
+          assert(Number.isSafeInteger(cycleConfig.warmups)&&cycleConfig.warmups>=0&&Number.isSafeInteger(cycleConfig.measured)&&cycleConfig.measured>0)
+          for(const phase of ['warmup','measured'])for(let index=0;index<(phase==='warmup'?cycleConfig.warmups:cycleConfig.measured);index++){
+            await nativeEdit({phase,index,direction:'edit'});await nativeEdit({phase,index,direction:'reset'})
           }
-        })
-        try{
-          const inputAt=now()
-          assert(await editor.edit(b=>b.replace(new vscode.Range(doc.positionAt(begin),doc.positionAt(begin+match[1].length)),String(Number(match[1])+1)),
-            {undoStopBefore:true,undoStopAfter:true}))
-          const editorResultAt=now()
-          assert.equal(doc.getText(),expected);assert.equal(doc.version,beforeVersion+1)
-          const observed=await frame(config.afterFingerprint)
-          assert.equal(observed.documentId,previous.documentId);assert(observed.generation>previous.generation)
-          assert.equal(observedChanges,1);assert(sourceCommitAt>=inputAt&&Number.isFinite(observed.hostSourceFirstResponseAt)&&observed.hostSourceFirstResponseAt>=sourceCommitAt&&observed.hostAcceptedAt>=observed.hostSourceFirstResponseAt)
-          sourceEdits.push({inputAt,sourceCommitAt,editorResultAt,beforeVersion,afterVersion:doc.version,sourceWrites:observedChanges,bufferSourceText:doc.getText(),...observed,...await withTraffic(observed,beforeArtifacts)})
-        }finally{listener.dispose()}
+          assert.equal(doc.getText(),initial)
+        }else await nativeEdit(undefined)
       }
     }
     fs.writeFileSync(config.resultPath,JSON.stringify({status:'complete',hostPid:process.pid,mode:config.mode,opens,sourceEdits},null,2))
   }catch(error){
-    fs.writeFileSync(config.side==='legacy'?config.resultPath+'.test-error.json':config.resultPath,JSON.stringify({status:'failed',hostPid:process.pid,mode:config.mode,opens,sourceEdits,error:String(error),stack:error.stack},null,2))
+    fs.writeFileSync(config.side==='legacy'?config.resultPath+'.test-error.json':config.resultPath,JSON.stringify({status:'failed',hostPid:process.pid,mode:config.mode,opens,sourceEdits,sourcePartial,error:String(error),stack:error.stack},null,2))
     throw error
   }
 }

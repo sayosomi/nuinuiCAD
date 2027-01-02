@@ -46,9 +46,12 @@ export type CanvasOpenHostConfig = {
   panelTimeoutMs: number;
   hostTimeoutMs: number;
   capturePairedGeometry?: true;
-  pairedNativeSourceEdit?: Readonly<{start:number;oldText:string;newText:string;afterRootSha256:string}>;
+  pairedNativeSourceEdit?: Readonly<{start:number;oldText:string;newText:string;afterRootSha256:string;cycles?:PairedNativeSourceCycleConfig}>;
   fixture: CanvasOpenFixtureContract;
 };
+
+export type PairedNativeSourceCycleConfig = Readonly<{warmups:number;measured:number;oraclePath:string;oracleSha256:string}>;
+export type PairedNativeSourceCycleSlot = Readonly<{phase:"warmup"|"measured";index:number;direction:"edit"|"reset"}>;
 
 export type CanvasOpenFrameIdentity = {
   runId: string;
@@ -261,6 +264,7 @@ export type CanvasOpenPairedSourceEdit = {
   bufferSourceText: string;
   frame: CanvasOpenPairedSample;
 };
+export type CanvasOpenPairedSourceCycleOperation = CanvasOpenPairedSourceEdit & PairedNativeSourceCycleSlot;
 export type CanvasOpenHostRunResult = {
   schemaVersion: typeof CANVAS_OPEN_CAPTURE_SCHEMA_VERSION;
   runId: string;
@@ -274,6 +278,7 @@ export type CanvasOpenHostRunResult = {
   samples: CanvasOpenRawSample[];
   pairedSamples?: CanvasOpenPairedSample[];
   pairedSourceEdit?: CanvasOpenPairedSourceEdit;
+  pairedSourceCycles?: CanvasOpenPairedSourceCycleOperation[];
 };
 
 export type CanvasOpenCaptureResult = {
