@@ -1709,7 +1709,7 @@ try{
     await canvasKey('annotation definition right','F12')
     await sourceKey('annotation reveal right',process.platform==='darwin'?'Control+Shift+c':'Control+Shift+Alt+c')
     await sourceKey('annotation pick','Alt+Enter')
-    await click('annotation pick right end','right.MarksDrawing.EndMark',true,true)
+    await click('annotation pick right end','right.EndMark',true,true)
     await canvasKey('annotation pick confirm','Enter')
   }
   if(testScenario==='selectiveMotion'){

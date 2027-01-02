@@ -198,6 +198,7 @@ const testGeometryAnnotations=async()=>{
     assert.equal(copy.expression,side+'.StartMark')
   }
   await select('left')
+  assert.equal((await cmd('nuinuiCAD.testTsCanvasCommandContext')).clearSelection,true,'visible left marker is selected before hiding')
   const renders=(await history()).filter(row=>row.type==='rendered').length
   write({step:'annotation hide left'})
   await until(()=>fs.existsSync(path.join(root,'annotation-left-hidden')),'actual Layer control toggled')
