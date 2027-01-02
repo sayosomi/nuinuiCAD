@@ -67,7 +67,7 @@ const claimed=new WeakMap<Document,Set<string>>()
 export class SavedLayerResearchSession{
   private started=false
   constructor(private readonly owner:Document){}
-  async run(executable:SavedLayerExecutable,current:()=>SavedLayerAuthority|undefined,wasm:Uint8Array,signal?:AbortSignal):Promise<Result>{
+  async run(executable:SavedLayerExecutable,current:()=>SavedLayerAuthority|undefined|PromiseLike<SavedLayerAuthority|undefined>,wasm:Uint8Array,signal?:AbortSignal,observeTransport?:(traffic:()=>Readonly<{requests:number;responses:number}>)=>void):Promise<Result>{
     const cancelled={status:'cancelled' as const,exportEligible:false as const}
     if(this.started||signal?.aborted)return cancelled
     this.started=true
@@ -80,14 +80,17 @@ export class SavedLayerResearchSession{
       executable=captured.owned
       if(executable.kind!=='saved-layer-research-executable'||executable.exportEligible!==false||executable.plan.kind!=='saved-layer-research'||executable.plan.exportEligible!==false)throw Error('Invalid research terminal')
     }catch{return error('Invalid saved Layer research handoff')}
-    const authorized=()=>{
+    const authorized=async()=>{
+      if(retired||signal?.aborted)return false
+      let timer:ReturnType<typeof setTimeout>|undefined
       try{
-        const exact=!retired&&!signal?.aborted&&current()
-        if(exact&&exact.kind==='saved-layer-research-authority'&&exact.id===executable.id&&exact.seal===executable.seal)return true
+        const exact=await Promise.race([Promise.resolve().then(current),new Promise<undefined>(resolve=>{timer=setTimeout(()=>resolve(undefined),10000)})])
+        if(!retired&&!signal?.aborted&&exact&&exact.kind==='saved-layer-research-authority'&&exact.id===executable.id&&exact.seal===executable.seal)return true
       }catch{/* unavailable authority */}
+      finally{clearTimeout(timer)}
       retired=true;return false
     }
-    if(!authorized())return cancelled
+    if(!await authorized())return cancelled
     const spent=claimed.get(this.owner)??new Set<string>()
     if(spent.has(executable.id)||spent.size>=1024)return cancelled
     spent.add(executable.id);claimed.set(this.owner,spent)
@@ -97,18 +100,21 @@ export class SavedLayerResearchSession{
       const artifact=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes.buffer as ArrayBuffer)),b=>b.toString(16).padStart(2,'0')).join('')
       if(source!==executable.sourceSeal||artifact!==executable.artifactHash||seal!==await formalPreparationSeal(captureFormalPreparation(payload).canonical))return error('Invalid saved Layer research seal')
     }catch{return error('Invalid saved Layer research artifact')}
-    if(!authorized())return cancelled
+    if(!await authorized())return cancelled
     const transport=new BrowserWorkerTransport(this.owner),request=prepareSavedLayerResearchRequest(executable.id,executable.bundle,bytes,executable.plan.executionIdentity.entry.exportName)
     const abort=()=>{retired=true;transport.dispose()}
     signal?.addEventListener('abort',abort,{once:true})
     const timer=setTimeout(abort,10000)
     try{
-      const reply=await transport[SAVED_LAYER_RESEARCH_TERMINAL](request)
-      if(!authorized())return cancelled
+      const pending=transport[SAVED_LAYER_RESEARCH_TERMINAL](request)
+      // Test coordinator observes read-only real dispatch counters, not the port or receipt.
+      observeTransport?.(()=>transport.traffic)
+      const reply=await pending
+      if(!await authorized())return cancelled
       if(reply.status==='error')return error(reply.diagnostic)
       if(!consumeSavedLayerResearchReply(reply,request))return error('Unproved actual saved Layer terminal')
       const proof=verify(executable,reply.proof)
-      if(!authorized())return cancelled
+      if(!await authorized())return cancelled
       return {status:'selected-layer-research',proof,exportEligible:false}
     }catch(cause){return error(String(cause instanceof Error?cause.message:cause))}
     finally{retired=true;clearTimeout(timer);signal?.removeEventListener('abort',abort);transport.dispose()}

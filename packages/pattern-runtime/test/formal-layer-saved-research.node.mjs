@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {readFileSync,readdirSync} from 'node:fs'
+import {readFileSync,readdirSync,mkdtempSync,writeFileSync,rmSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
 import {prepareSavedLayerResearch,currentSavedLayerResearch} from './formal-layer-saved-research.ts'
 import {captureFormalPreparation,formalPreparationSeal} from '../src/formal-preparation-seal.ts'
 const sdkRoot=new URL('../../sdk/src/',import.meta.url)
@@ -15,10 +17,14 @@ export const Selected=definePart({draw:()=>{
  ${noNamed?'':"const c=point(1/0,4),d=point(8,4),excluded=segment(c,d)"}
  return {drawing:{cutting:inLayer(${useDefault?'selected':'{edge:selected}'},${useDefault?'defaultLayer':'cut'})${noNamed?'':',excluded:inLayer(excluded,'+(useDefault?'cut':'defaultLayer')+')'}},refs:{box:{cutting:${useDefault?'selected':'{edge:selected}'}${noNamed?'':',excluded'}}${noNamed?'':',layers:{cut}'}}}
 }})`
-function host(text,selector){
+function host(text,selector,savedFile){
  let saved=true,revision='1',selected=declaration,permit=true
- return {state:()=>({projectId:'saved-layer-research',revision,trusted:true,permitted:permit,selectedOutput:selected,selector,read:()=>({text,saved})}),
-  source(value){text=value},select(value){selector=value},dirty(){saved=false},revision(value){revision=value},permit(value){permit=value},layout(value){selected=value}}
+ if(savedFile)writeFileSync(savedFile,text)
+ return {state:()=>({projectId:'saved-layer-research',revision,trusted:true,permitted:permit,selectedOutput:selected,selector,read:file=>{
+   if(file!=='entry.ts')throw Error('Unexpected fixture file')
+   return {text:savedFile?readFileSync(savedFile,'utf8'):text,saved}
+ }}),
+  source(value){text=value;if(savedFile)writeFileSync(savedFile,value)},select(value){selector=value},dirty(){saved=false},revision(value){revision=value},permit(value){permit=value},layout(value){selected=value}}
 }
 test('saved Layer research owns the exact checked original Part and signed literal Point roles, with current private designation',async()=>{
  for(const [source,selector,path] of [[fixture(false),named,['cutting','edge']],[fixture(true),defaults,['cutting']],[fixture(true,true),undefined,['cutting']]]){
@@ -69,20 +75,31 @@ async function actualBrowser(check){
    import {SavedLayerResearchSession} from './packages/pattern-runtime/test/formal-layer-saved-browser-research.ts'
    import {BrowserWorkerTransport} from './packages/pattern-runtime/src/browser.ts'
    import {PatternSession} from './packages/pattern-runtime/src/session.ts'
-   globalThis.runSavedLayer=async (executable,authority,encoded,mode)=>{
+   globalThis.runSavedLayer=async (executable,encoded,mode)=>{
      const artifact=Uint8Array.from(atob(encoded),c=>c.charCodeAt(0)),signal=new AbortController()
-     let checks=0,appended=0
+     let checks=0,appended=0,readTraffic,dispatchTraffic,dispatchWait=Promise.resolve()
      const observer=new MutationObserver(records=>{
-       for(const row of records)for(const node of row.addedNodes)if(node instanceof HTMLIFrameElement){appended++;if(mode==='abort')signal.abort()}
+       for(const row of records)for(const node of row.addedNodes)if(node instanceof HTMLIFrameElement){
+         appended++
+         if(mode==='abort')signal.abort()
+         if(mode.startsWith('stale-'))node.addEventListener('load',()=>{
+           // The transport's earlier load handler has posted the real opaque
+           // request. Before its separate response event, change the actual
+           // trusted Node saved authority. No Worker/test reply is fabricated.
+           dispatchTraffic=readTraffic?.()
+           dispatchWait=globalThis.changeSavedLayerAuthority(executable.id,dispatchTraffic)
+         },{once:true})
+       }
      })
      observer.observe(document.body,{childList:true})
      const session=new SavedLayerResearchSession(document)
-     const current=()=>mode==='stale'&&++checks>=3?undefined:authority
+     const current=async()=>{checks++;await dispatchWait;return globalThis.readSavedLayerAuthority(executable.id)}
      try{
-       const result=await session.run(executable,current,artifact,signal.signal)
+       const result=await session.run(executable,current,artifact,signal.signal,traffic=>{readTraffic=traffic})
        const repeated=await session.run(executable,current,artifact)
-       const newSession=await new SavedLayerResearchSession(document).run(executable,()=>authority,artifact)
-       return {result,repeated,newSession,appended,remaining:document.querySelectorAll('iframe').length}
+       const newSession=await new SavedLayerResearchSession(document).run(executable,current,artifact)
+       await dispatchWait
+       return {result,repeated,newSession,appended,remaining:document.querySelectorAll('iframe').length,checks,dispatchTraffic}
      }finally{observer.disconnect()}
    }
    globalThis.runOrdinary=async (pattern,encoded)=>{
@@ -96,23 +113,45 @@ async function actualBrowser(check){
  const server=createServer((_req,res)=>{res.setHeader('Content-Type','text/html');res.end('<!doctype html><body></body>')})
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
  let browser
+ const directory=mkdtempSync(join(tmpdir(),'nui-saved-layer-current-'))
  try{
   browser=await chromium.launch({executablePath:executable,headless:true,chromiumSandbox:true})
   const page=await browser.newPage();await page.goto('http://127.0.0.1:'+server.address().port);await page.addScriptTag({content:js})
   const encoded=wasm.toString('base64')
-  await check(wasm,(executable,authority,mode='normal')=>page.evaluate(({executable,authority,encoded,mode})=>globalThis.runSavedLayer(executable,authority,encoded,mode),{executable,authority,encoded,mode}),
-    pattern=>page.evaluate(({pattern,encoded})=>globalThis.runOrdinary(pattern,encoded),{pattern,encoded}))
- }finally{await browser?.close();await new Promise(resolve=>server.close(resolve))}
+  let active,serial=0
+  await page.exposeBinding('readSavedLayerAuthority',(origin,id)=>{
+   assert.equal(origin.frame,page.mainFrame());assert.equal(active?.id,id)
+   active.reads++;return active.lease.current()
+  })
+  await page.exposeBinding('changeSavedLayerAuthority',(origin,id,traffic)=>{
+   assert.equal(origin.frame,page.mainFrame());assert.equal(active?.id,id)
+   assert.deepEqual(traffic,{requests:1,responses:0},'actual request dispatched, response outstanding')
+   assert.equal(active.changes,0);assert(active.lease.current(),'previous exact saved state current')
+   assert(active.mutate);active.mutate();active.changes++
+   assert(!active.lease.current(),'actual saved selection/graph change retires authority')
+   active.restore?.();assert(!active.lease.current(),'observed loss cannot be restored')
+  })
+  const diskHost=(source,selector)=>host(source,selector,join(directory,'entry-'+(++serial)+'.ts'))
+  await check(wasm,async(executable,lease,mode='normal',mutate,restore)=>{
+   assert(!active);active={id:executable.id,lease,mutate,restore,reads:0,changes:0}
+   try{
+    const result=await page.evaluate(({executable,encoded,mode})=>globalThis.runSavedLayer(executable,encoded,mode),{executable,encoded,mode})
+    assert.equal(result.checks,active.reads);assert(active.reads>=2)
+    if(result.result.status==='selected-layer-research')assert(lease.current(),'trusted live host rechecks terminal acceptance')
+    return {...result,hostChanges:active.changes,hostReads:active.reads}
+   }finally{active=undefined}
+  },pattern=>page.evaluate(({pattern,encoded})=>globalThis.runOrdinary(pattern,encoded),{pattern,encoded}),diskHost)
+ }finally{await browser?.close();await new Promise(resolve=>server.close(resolve));rmSync(directory,{recursive:true,force:true})}
 }
 test('actual saved named/default Layer research terminal owns exact native geometry and retires normal stale/cancelled completion',async()=>{
- await actualBrowser(async(wasm,run,ordinary)=>{
+ await actualBrowser(async(wasm,run,ordinary,diskHost)=>{
   const pendingHost=host(fixture(false),named),pendingSource=await prepareSavedLayerResearch(declaration,pendingHost.state,sdk)
   const pendingExecutable=prepareSavedLayerExecutable(pendingSource,wasm);pendingHost.select(defaults)
   await assert.rejects(pendingExecutable,/changed|unavailable/)
   for(const [source,selector] of [[fixture(false),named],[fixture(true),defaults],[fixture(true,true),undefined]]){
-   const h=host(source,selector),prepared=await prepareSavedLayerResearch(declaration,h.state,sdk),executable=await prepareSavedLayerExecutable(prepared,wasm)
+   const h=diskHost(source,selector),prepared=await prepareSavedLayerResearch(declaration,h.state,sdk),executable=await prepareSavedLayerExecutable(prepared,wasm)
    const lease=beginSavedLayerExecutable(executable);assert(lease);assert(!beginSavedLayerExecutable(executable))
-   const actual=await run(executable,lease.current())
+   const actual=await run(executable,lease)
    assert.equal(actual.result.status,'selected-layer-research',JSON.stringify(actual))
    assert.equal(actual.result.exportEligible,false);assert.equal(actual.repeated.status,'cancelled');assert.equal(actual.newSession.status,'cancelled');assert.equal(actual.appended,1);assert.equal(actual.remaining,0)
    const {geometry,evidence,metadata}=actual.result.proof
@@ -142,12 +181,17 @@ test('actual saved named/default Layer research terminal owns exact native geome
    }
    console.log(JSON.stringify({selector:selector?.kind??'omitted',native:evidence.counts,ordinary:normal.demand.counts,excluded:evidence.excludedExecutions,actualReads:evidence.reads.length,actualGeometry:geometry,signedZero:Object.is(geometry.start.x,-0),seal:executable.seal}))
   }
-  for(const mode of ['stale','abort']){
-   const h=host(fixture(false),named),prepared=await prepareSavedLayerResearch(declaration,h.state,sdk),executable=await prepareSavedLayerExecutable(prepared,wasm)
+  for(const mode of ['stale-source','stale-selector','stale-permit','abort']){
+   const source=fixture(false),h=diskHost(source,named),prepared=await prepareSavedLayerResearch(declaration,h.state,sdk),executable=await prepareSavedLayerExecutable(prepared,wasm)
    const lease=beginSavedLayerExecutable(executable);assert(lease)
-   const actual=await run(executable,lease.current(),mode)
+   const mutate=mode==='stale-source'?()=>h.source(source+'\n'):mode==='stale-selector'?()=>h.select(defaults):mode==='stale-permit'?()=>h.permit(false):undefined
+   const restore=mode==='stale-source'?()=>h.source(source):mode==='stale-selector'?()=>h.select(named):mode==='stale-permit'?()=>h.permit(true):undefined
+   const actual=await run(executable,lease,mode,mutate,restore)
    assert.equal(actual.result.status,'cancelled',JSON.stringify(actual));assert.equal(actual.appended,1);assert.equal(actual.remaining,0);assert.equal(actual.repeated.status,'cancelled');assert.equal(actual.newSession.status,'cancelled')
-   h.source(fixture(false)+'\n');assert(!lease.current());assert(!beginSavedLayerExecutable(executable))
+   if(mode!=='abort'){assert.deepEqual(actual.dispatchTraffic,{requests:1,responses:0});assert.equal(actual.hostChanges,1);assert(!lease.current())}
+   else {assert.equal(actual.hostChanges,0);lease.retire()}
+   assert(!lease.current());assert(!beginSavedLayerExecutable(executable))
+   console.log(JSON.stringify({mode,dispatchTraffic:actual.dispatchTraffic,hostChanges:actual.hostChanges,hostReads:actual.hostReads,result:actual.result.status,remaining:actual.remaining}))
   }
  })
 })
